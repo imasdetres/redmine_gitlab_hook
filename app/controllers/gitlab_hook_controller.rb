@@ -2,6 +2,7 @@ require 'json'
 require_relative '../../lib/issue_id_extractor'
 require_relative '../../lib/mr_event'
 require_relative '../../lib/repository_params'
+require_relative '../../lib/command_output'
 
 class GitlabHookController < SysController
 
@@ -94,7 +95,8 @@ class GitlabHookController < SysController
     logfile.unlink
   end
 
-  # Executes shell command. Returns stdout
+  # Executes shell command. Returns the first line of its output, stripped
+  # (nil if the command failed or printed nothing)
   def exec2(command)
     logger.debug { "GitLabHook: Executing command: '#{command}'" }
 
@@ -106,7 +108,7 @@ class GitlabHookController < SysController
     output_from_command = File.readlines(logfile.path)
     if success
       logger.info { "GitLabHook: Command output: #{output_from_command.inspect}"}
-      return output_from_command[0].strip!
+      return CommandOutput.first_line(output_from_command)
     else
       logger.error { "GitLabHook: Command '#{command}' didn't exit properly. Full output: #{output_from_command.inspect}"}
       return nil

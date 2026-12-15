@@ -2,7 +2,8 @@
 # (those whose name carries its number, feature/1234_..., as IssueIdExtractor
 # tells it) and their merge requests, as a Textile table: project, branch,
 # merge request and state. One row per merge request of a branch, or one for
-# a branch without them.
+# a branch without them. The merge request's link and number are enough: no
+# title.
 #
 # The field is its own record: each push or merge request event of one of the
 # issue's branches reads it, applies what the event says (a branch pushed or
@@ -15,7 +16,7 @@
 module IssueRefs
 
   Branch = Struct.new(:project, :name, :url, :exists, keyword_init: true)
-  MergeRequest = Struct.new(:project, :iid, :title, :state, :draft, :source_branch, :url, :merged_on, keyword_init: true)
+  MergeRequest = Struct.new(:project, :iid, :state, :draft, :source_branch, :url, :merged_on, keyword_init: true)
   Refs = Struct.new(:branches, :merge_requests, :other, keyword_init: true)
 
   GREEN = '#1a7f37'.freeze
@@ -25,7 +26,8 @@ module IssueRefs
   GRAY = '#59636e'.freeze
 
   HEADER = '|_. Proyecto |_. Rama |_. MR |_. Estado |'.freeze
-  ROW = %r{\A\| (?<project>[^|\s]+) \| (?:"(?<name>[^"]+)":(?<url>\S+)|@(?<dname>[^@]+)@) \| (?:"!(?<iid>\d+)":(?<mr_url>\S+) <notextile>(?<title>.*?)</notextile>)? ?\| (?<state>.*?) \|\z}
+  # (Rows written before 15/12/2026 had the merge request's title too)
+  ROW = %r{\A\| (?<project>[^|\s]+) \| (?:"(?<name>[^"]+)":(?<url>\S+)|@(?<dname>[^@]+)@) \| (?:"!(?<iid>\d+)":(?<mr_url>[^\s|]+)(?: <notextile>.*?</notextile>)?)? ?\| (?<state>.*?) \|\z}
 
   def self.empty
     Refs.new(branches: [], merge_requests: [], other: [])
@@ -55,8 +57,7 @@ module IssueRefs
                         else ['opened', state.include?('borrador')]
                         end
       refs.merge_requests << MergeRequest.new(project: m[:project], iid: m[:iid].to_i, url: m[:mr_url], state: mr_state,
-                                              draft: draft, source_branch: name, merged_on: state[%r{\d\d/\d\d/\d{4}}],
-                                              title: m[:title].gsub('&#124;', '|').gsub('&lt;', '<').gsub('&gt;', '>'))
+                                              draft: draft, source_branch: name, merged_on: state[%r{\d\d/\d\d/\d{4}}])
     end
     refs
   end
@@ -83,7 +84,6 @@ module IssueRefs
       mr = MergeRequest.new(project: project, iid: iid)
       refs.merge_requests << mr
     end
-    mr.title = attributes['title'].to_s
     mr.state = attributes['state'].to_s
     mr.draft = attributes['draft'] || attributes['work_in_progress'] || false
     mr.source_branch = attributes['source_branch'].to_s
@@ -124,7 +124,7 @@ module IssueRefs
 
   def self.row(branch, mr)
     name = branch.exists ? "\"#{branch.name}\":#{branch.url}" : "@#{branch.name}@"
-    mr_cell = mr ? "\"!#{mr.iid}\":#{mr.url} #{notextile(mr.title)}" : ''
+    mr_cell = mr ? "\"!#{mr.iid}\":#{mr.url}" : ''
     state = case mr&.state
             when nil then branch.exists ? color('sin MR', AMBER) : nil
             when 'merged' then color(mr.merged_on ? "fusionada el #{mr.merged_on}" : 'fusionada', GREEN)
@@ -144,11 +144,6 @@ module IssueRefs
 
   def self.color(text, hex)
     "%{color:#{hex}}#{text}%"
-  end
-
-  # Text as it is, without Textile nor cell separators (issues still link)
-  def self.notextile(text)
-    "<notextile>#{text.to_s.gsub('<', '&lt;').gsub('>', '&gt;').gsub('|', '&#124;')}</notextile>"
   end
 
 end

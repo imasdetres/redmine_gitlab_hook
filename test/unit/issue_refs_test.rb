@@ -10,10 +10,10 @@ class IssueRefsTest < Minitest::Test
   # What #95185 had when the plugin started (written from GitLab's API)
   TEXT = <<~TEXT.chomp
     |_. Proyecto |_. Rama |_. MR |_. Estado |
-    | id3/4access | "feature/95185_q6000_ux300":#{WEB}/-/tree/feature/95185_q6000_ux300 | "!1213":#{WEB}/-/merge_requests/1213 <notextile>[#95185] Q6000 &lt;y&gt; UX300 &#124; 2</notextile> | %{color:#0969da}MR abierto% |
+    | id3/4access | "feature/95185_q6000_ux300":#{WEB}/-/tree/feature/95185_q6000_ux300 | "!1213":#{WEB}/-/merge_requests/1213 | %{color:#0969da}MR abierto% |
     | id3/4access | "feature/95185_x":#{WEB}/-/tree/feature/95185_x |  | %{color:#9a6700}sin MR% |
-    | id3/4access | @feature/95185_patch@ | "!1033":#{WEB}/-/merge_requests/1033 <notextile>Wipay Q6000 [#95185]</notextile> | %{color:#1a7f37}fusionada el 19/11/2024%, %{color:#59636e}rama borrada% |
-    | id3/4access | @feature/95185_patch@ | "!1029":#{WEB}/-/merge_requests/1029 <notextile>Draft</notextile> | %{color:#cf222e}MR cerrado sin fusionar%, %{color:#59636e}rama borrada% |
+    | id3/4access | @feature/95185_patch@ | "!1033":#{WEB}/-/merge_requests/1033 | %{color:#1a7f37}fusionada el 19/11/2024%, %{color:#59636e}rama borrada% |
+    | id3/4access | @feature/95185_patch@ | "!1029":#{WEB}/-/merge_requests/1029 | %{color:#cf222e}MR cerrado sin fusionar%, %{color:#59636e}rama borrada% |
   TEXT
 
   def mr_event(iid, branch, state, extra = {})
@@ -29,7 +29,6 @@ class IssueRefsTest < Minitest::Test
                  r.branches.map { |b| [b.name, b.exists] }
     assert_equal [[1213, 'opened', nil], [1033, 'merged', '19/11/2024'], [1029, 'closed', nil]],
                  r.merge_requests.map { |m| [m.iid, m.state, m.merged_on] }
-    assert_equal '[#95185] Q6000 <y> UX300 | 2', r.merge_requests.first.title
     assert_equal TEXT, IssueRefs.text(r)
     IssueRefs.apply_push(r, project: 'id3/4access', web_url: WEB, branch: 'feature/95185_q6000_ux300', deleted: false)
     assert_equal TEXT, IssueRefs.text(r)
@@ -41,11 +40,11 @@ class IssueRefsTest < Minitest::Test
     assert_equal "#{IssueRefs::HEADER}\n| id3/4access | \"feature/7_x\":#{WEB}/-/tree/feature/7_x |  | %{color:#9a6700}sin MR% |",
                  IssueRefs.text(r)
     IssueRefs.apply_merge_request(r, project: 'id3/4access', web_url: WEB, attributes: mr_event(5, 'feature/7_x', 'opened', 'draft' => true))
-    assert_includes IssueRefs.text(r), "| \"!5\":#{WEB}/-/merge_requests/5 <notextile>MR 5</notextile> | %{color:#0969da}MR en borrador% |"
+    assert_includes IssueRefs.text(r), "| \"!5\":#{WEB}/-/merge_requests/5 | %{color:#0969da}MR en borrador% |"
     # Merged, and its branch deleted
     IssueRefs.apply_merge_request(r, project: 'id3/4access', web_url: WEB, attributes: mr_event(5, 'feature/7_x', 'merged'))
     IssueRefs.apply_push(r, project: 'id3/4access', web_url: WEB, branch: 'feature/7_x', deleted: true)
-    assert_equal "#{IssueRefs::HEADER}\n| id3/4access | @feature/7_x@ | \"!5\":#{WEB}/-/merge_requests/5 <notextile>MR 5</notextile> | " \
+    assert_equal "#{IssueRefs::HEADER}\n| id3/4access | @feature/7_x@ | \"!5\":#{WEB}/-/merge_requests/5 | " \
                  '%{color:#1a7f37}fusionada el 15/12/2026%, %{color:#59636e}rama borrada% |', IssueRefs.text(r)
     # A later event of the merged merge request keeps its date
     IssueRefs.apply_merge_request(r, project: 'id3/4access', web_url: WEB,
@@ -78,6 +77,17 @@ class IssueRefsTest < Minitest::Test
     assert_equal "#{TEXT}\n\nNota a mano\n* otra cosa", IssueRefs.text(r)
     assert_equal 'Nota', IssueRefs.text(IssueRefs.parse('Nota'))
     assert_nil IssueRefs.text(IssueRefs.parse(''))
+  end
+
+  # The rows written with the merge request's title, before 15/12/2026: read,
+  # and written again without it
+  def test_rows_with_title
+    old = "#{IssueRefs::HEADER}\n| id3/4access | \"feature/95185_y\":#{WEB}/-/tree/feature/95185_y | " \
+          "\"!1213\":#{WEB}/-/merge_requests/1213 <notextile>[#95185] Q6000 &lt;y&gt; UX300 &#124; 2</notextile> | %{color:#0969da}MR abierto% |"
+    r = IssueRefs.parse(old)
+    assert_equal [[1213, 'opened', "#{WEB}/-/merge_requests/1213"]], r.merge_requests.map { |m| [m.iid, m.state, m.url] }
+    assert_equal "#{IssueRefs::HEADER}\n| id3/4access | \"feature/95185_y\":#{WEB}/-/tree/feature/95185_y | " \
+                 "\"!1213\":#{WEB}/-/merge_requests/1213 | %{color:#0969da}MR abierto% |", IssueRefs.text(r)
   end
 
   def test_crlf_from_redmine

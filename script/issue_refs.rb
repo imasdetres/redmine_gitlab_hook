@@ -1,8 +1,8 @@
 #!/usr/bin/env ruby
-# The "Ramas" and "MRs" fields of a Redmine issue from GitLab's API
-# [#214463]: for issues that had branches and merge requests before the
-# plugin kept them from its events, or to check them by hand. It prints them;
-# the plugin doesn't use it (nor any token).
+# The "Ramas" field of a Redmine issue (its branches and merge requests) from
+# GitLab's API [#214463]: for issues that had branches before the plugin kept
+# it from its events, or to check it by hand. It prints it; the plugin
+# doesn't use it (nor any token).
 #
 #   GITLAB_TOKEN=<read_api token> ruby script/issue_refs.rb 95185 [--project id3/4access ...] [--json]
 #
@@ -80,10 +80,5 @@ projects.uniq.each do |project|
   branches.each { |b| IssueRefs.apply_push(refs, project: project, web_url: web_url, branch: b['name'], deleted: false) }
 end
 
-branches_text = IssueRefs.branches_text(refs)
-merge_requests_text = IssueRefs.merge_requests_text(refs)
-if json
-  puts JSON.pretty_generate('Ramas' => branches_text, 'MRs' => merge_requests_text)
-else
-  puts "Ramas:\n#{branches_text}\n\nMRs:\n#{merge_requests_text}"
-end
+text = IssueRefs.text(refs)
+puts json ? JSON.pretty_generate('Ramas' => text) : text

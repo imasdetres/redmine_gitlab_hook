@@ -378,7 +378,7 @@ class GitlabHookController < SysController
     noted_commits
   end
 
-  # Keeps the "Ramas" and "MRs" fields of the issues of the event's branch
+  # Keeps the "Ramas" field of the issues of the event's branch
   # (feature/1234_...), from the event, as the notes [#214463]
   def update_issue_refs(params)
     IssueRefsUpdater.update_for_event(params, logger)

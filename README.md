@@ -61,26 +61,26 @@ That approach works perfectly fine, but is a bit heavy-handed and cumbersome. Th
 
 That's it. GitLab will now send a HTTP POST to the Redmine GitLab Hook plugin whenever changes are pushed to GitLab. The plugin then takes care of pulling the changes to the local repository and updating the Redmine database with them.
 
-## The issue's "Ramas" and "MRs" fields (i+D3)
+## The issue's "Ramas" field (i+D3)
 
 On every push and merge request event of a branch of an issue (a branch whose
 name carries its number: `feature/1234_…`, `fix/1234-…`), the plugin updates the
-issue's fields "Ramas" (its branches in GitLab, merged or not, deleted ones
-too) and "MRs" (their merge requests), in Textile [#214463]. As the notes, from
-the event alone, without GitLab's API:
+issue's field "Ramas": a table of its branches in GitLab, merged or not,
+deleted ones too, with their merge requests (project, branch, merge request,
+state) [#214463]. As the notes, from the event alone, without GitLab's API:
 
-* The fields are their own record: each event reads them, applies what it
-  says (a branch pushed or deleted, a merge request opened, changed, merged or
-  closed) and writes them again. A line that isn't the plugin's is kept.
-* They are saved as an edit of the issue, by the user of the event, only when
-  they change: nothing in their text changes on a plain push.
+* The field is its own record: each event reads it, applies what it says (a
+  branch pushed or deleted, a merge request opened, changed, merged or closed)
+  and writes it again. A line that isn't one of its rows is kept, after the
+  table.
+* It is saved as an edit of the issue, by the user of the event, only when it
+  changes: nothing in its text changes on a plain push.
 * A failure is only logged (`GitLabHook: issue refs …` in `production.log`).
-* Settings: the ids of the fields (empty: the issue custom fields named "Ramas"
-  and "MRs"). They are long texts with text formatting, for the trackers that
-  need them.
+* Settings: the id of the field (empty: the issue custom field named "Ramas"),
+  a long text with text formatting, for the trackers that need it.
 
 For an issue whose branches and merge requests came before the plugin kept
-them, `script/issue_refs.rb` prints both fields from GitLab's API, to write them
+them, `script/issue_refs.rb` prints the field from GitLab's API, to write it
 once by hand:
 
 ```sh

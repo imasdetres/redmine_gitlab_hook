@@ -19,3 +19,17 @@ en:
   fetch_updates:
     label: Fetch updates from repository
     description: 'This option fetches updates from remote repository. Set it to "No" if repository shared (for example if Gitlab and Redmine on the same machine).'
+  issue_refs: "Issue fields \"Ramas\" and \"MRs\""
+  issue_refs_description: 'On every push and merge request of a branch of an issue (feature/1234_...), its fields "Ramas" (its branches) and "MRs" (their merge requests) are written from GitLab, as an edit of the issue, when they change. Nothing without a token.'
+  gitlab_api_token:
+    label: GitLab API token
+    description: 'A token with read_api that sees the projects with the webhook.'
+  gitlab_url:
+    label: GitLab URL
+    description: 'E.g. https://git.imasdetres.com. Empty: the one of the webhook.'
+  branches_field_id:
+    label: '"Ramas" field id'
+    description: 'Empty: the issue custom field named "Ramas".'
+  merge_requests_field_id:
+    label: '"MRs" field id'
+    description: 'Empty: the issue custom field named "MRs".'

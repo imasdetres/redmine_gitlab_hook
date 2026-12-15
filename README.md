@@ -61,6 +61,36 @@ That approach works perfectly fine, but is a bit heavy-handed and cumbersome. Th
 
 That's it. GitLab will now send a HTTP POST to the Redmine GitLab Hook plugin whenever changes are pushed to GitLab. The plugin then takes care of pulling the changes to the local repository and updating the Redmine database with them.
 
+## The issue's "Ramas" and "MRs" fields (i+D3)
+
+On every push and merge request event of a branch of an issue (a branch whose
+name carries its number: `feature/1234_…`, `fix/1234-…`), the plugin writes the
+issue's fields "Ramas" (its branches in GitLab, merged or not, deleted ones
+too through their merge requests) and "MRs" (their merge requests), in Textile,
+from GitLab's API [#214463]:
+
+* It looks at the event's project, at the projects the fields already name,
+  and at those of the merge requests that name the issue anywhere.
+* The fields are saved as an edit of the issue, by the user of the event, only
+  when they change: nothing in their text changes on a plain push.
+* It runs in a thread of its own, so the webhook answers as before; a failure
+  is only logged (`GitLabHook: issue refs …` in `production.log`).
+* Settings: a GitLab token with `read_api` (nothing without it), GitLab's URL
+  (empty: the webhook's), and the ids of the fields (empty: the issue custom
+  fields named "Ramas" and "MRs"). The fields are long texts with text
+  formatting, for the trackers that need them.
+
+For issues that had branches before, or to check them:
+
+```sh
+bundle exec rake redmine:gitlab_hook:issue_refs ISSUES=95185 [PROJECTS=id3/4access] [DRY_RUN=1] RAILS_ENV=production
+GITLAB_TOKEN=<token> ruby script/issue_refs.rb 95185 [--project id3/4access]   # without Rails: prints them
+```
+
+Without `PROJECTS`/`--project` they look for the issue's branches in every
+project. The issue's "Changelog" field is not the plugin's: the agents write it
+with `util/changelog/changelog.py issue <id> --update-redmine` of 4access.
+
 ## Debug
 
 To debug the API interface of *redmine_gitlab_hook* try out [RESTClient](http://restclient.net) a nice add-on for Chrome, Firefox and Safari.

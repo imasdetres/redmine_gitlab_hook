@@ -3,6 +3,7 @@ require_relative '../../lib/issue_id_extractor'
 require_relative '../../lib/mr_event'
 require_relative '../../lib/repository_params'
 require_relative '../../lib/command_output'
+require_relative '../../lib/issue_refs_updater'
 
 class GitlabHookController < SysController
 
@@ -44,6 +45,8 @@ class GitlabHookController < SysController
           # patterns (e.g. /11719_) but Redmine core missed because it only looks
           # for #N in commit messages [#133466]
           associate_noted_commits(repository, noted_commits) if noted_commits&.any?
+
+          update_issue_refs(request.params)
 
           render(:plain => 'OK', :status => :ok)
         else
@@ -373,6 +376,21 @@ class GitlabHookController < SysController
     end
 
     noted_commits
+  end
+
+  # Keeps the "Ramas" and "MRs" fields of the issues of the event's branch
+  # (feature/1234_...), from GitLab's API [#214463]. In a thread of its own:
+  # GitLab waits 10 s for the answer, and disables the webhooks that keep
+  # failing; a failure here is only logged
+  def update_issue_refs(params)
+    event = params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h
+    Thread.new(event.deep_dup) do |payload|
+      Rails.application.executor.wrap do
+        ActiveRecord::Base.connection_pool.with_connection do
+          IssueRefsUpdater.update_for_event(payload, logger)
+        end
+      end
+    end
   end
 
   # Checks if a commit is already in the issue's associated revisions [#133466]

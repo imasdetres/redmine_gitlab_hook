@@ -36,3 +36,32 @@
         <em class="info"><%= l('fetch_updates.description') %></em>
     </p>
 </fieldset>
+
+<fieldset>
+    <legend><%= l(:issue_refs) %></legend>
+    <p><em class="info"><%= l(:issue_refs_description) %></em></p>
+
+    <p>
+        <%= content_tag(:label, l('gitlab_api_token.label')) %>
+        <%= password_field_tag('settings[gitlab_api_token]', settings['gitlab_api_token'], :size => 50) %>
+        <em class="info"><%= l('gitlab_api_token.description') %></em>
+    </p>
+
+    <p>
+        <%= content_tag(:label, l('gitlab_url.label')) %>
+        <%= text_field_tag('settings[gitlab_url]', settings['gitlab_url'], :size => 50) %>
+        <em class="info"><%= l('gitlab_url.description') %></em>
+    </p>
+
+    <p>
+        <%= content_tag(:label, l('branches_field_id.label')) %>
+        <%= text_field_tag('settings[branches_field_id]', settings['branches_field_id'], :size => 10) %>
+        <em class="info"><%= l('branches_field_id.description') %></em>
+    </p>
+
+    <p>
+        <%= content_tag(:label, l('merge_requests_field_id.label')) %>
+        <%= text_field_tag('settings[merge_requests_field_id]', settings['merge_requests_field_id'], :size => 10) %>
+        <em class="info"><%= l('merge_requests_field_id.description') %></em>
+    </p>
+</fieldset>

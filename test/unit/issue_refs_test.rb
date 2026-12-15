@@ -1,103 +1,96 @@
 require 'minitest/autorun'
 require_relative '../../lib/issue_refs'
 
-# The "Ramas" and "MRs" fields of an issue from GitLab's answers [#214463]
+# The "Ramas" and "MRs" fields of an issue, kept from the plugin's events
+# [#214463]
 class IssueRefsTest < Minitest::Test
 
-  BASE = 'https://git.example.com'.freeze
+  WEB = 'https://git.example.com/id3/4access'.freeze
 
-  # Answers GitLab's API paths with canned JSON, and remembers the requests
-  class FakeClient
-    attr_reader :base_url, :requests
+  # What #95185 had when the plugin started (written from GitLab's API)
+  BRANCHES = <<~TEXT.chomp
+    * "feature/95185_q6000_ux300":#{WEB}/-/tree/feature/95185_q6000_ux300 (id3/4access): %{color:#9a6700}sin fusionar%, "id3/4access!1213":#{WEB}/-/merge_requests/1213 (abierto)
+    * @feature/95185_patch@ (id3/4access): %{color:#1a7f37}fusionada% por "id3/4access!1033":#{WEB}/-/merge_requests/1033, borrada
+  TEXT
+  MRS = <<~TEXT.chomp
+    * "id3/4access!1213":#{WEB}/-/merge_requests/1213 %{color:#0969da}abierto%: <notextile>[#95185] Q6000 &lt;y&gt; UX300</notextile> (@feature/95185_q6000_ux300@ → @master@)
+    * "id3/4access!1033":#{WEB}/-/merge_requests/1033 %{color:#1a7f37}fusionado% el 19/11/2024: <notextile>Wipay Q6000 [#95185]</notextile> (@feature/95185_patch@ → @master@)
+  TEXT
 
-    def initialize(answers)
-      @base_url = BASE
-      @answers = answers
-      @requests = []
-    end
-
-    def get(path, params = {})
-      @requests << [path, params]
-      @answers.fetch([path, params.reject { |k, _| k == :max_pages }]) { [] }
-    end
+  def refs
+    IssueRefs.parse(BRANCHES, MRS)
   end
 
-  def mr(iid, branch, state, extra = {})
-    { 'iid' => iid, 'title' => "MR #{iid} [#95185]", 'state' => state, 'draft' => false, 'source_branch' => branch,
-      'target_branch' => 'master', 'web_url' => "#{BASE}/id3/4access/-/merge_requests/#{iid}",
-      'references' => { 'full' => "id3/4access!#{iid}" } }.merge(extra)
+  def mr_event(iid, branch, state, extra = {})
+    { 'iid' => iid, 'title' => "MR #{iid}", 'state' => state, 'source_branch' => branch, 'target_branch' => 'master',
+      'url' => "#{WEB}/-/merge_requests/#{iid}", 'updated_at' => '2026-12-15 03:00:00 UTC' }.merge(extra)
   end
 
-  def answers
-    p = '/projects/id3%2F4access'
-    {
-      ['/merge_requests', { scope: 'all', state: 'all', search: '95185', in: 'title,description' }] =>
-        [mr(1213, 'feature/95185_q6000_ux300', 'opened'), mr(1033, 'feature/95185_patch', 'merged', 'merged_at' => '2024-11-19T14:13:20Z'),
-         mr(1216, 'feature/210186_probe', 'merged')],
-      ["#{p}/repository/branches", { search: '95185' }] =>
-        [{ 'name' => 'feature/95185_q6000_ux300', 'merged' => false, 'web_url' => "#{BASE}/id3/4access/-/tree/feature/95185_q6000_ux300" },
-         { 'name' => 'feature/95185_old', 'merged' => false, 'web_url' => "#{BASE}/id3/4access/-/tree/feature/95185_old" },
-         { 'name' => 'feature/95185_new', 'merged' => true, 'web_url' => "#{BASE}/id3/4access/-/tree/feature/95185_new" },
-         { 'name' => 'feature/951850_other', 'merged' => false, 'web_url' => "#{BASE}/id3/4access/-/tree/feature/951850_other" }],
-      ["#{p}/merge_requests", { state: 'all', search: '95185', in: 'title,description' }] =>
-        [mr(1213, 'feature/95185_q6000_ux300', 'opened'), mr(1033, 'feature/95185_patch', 'merged', 'merged_at' => '2024-11-19T14:13:20Z')],
-      ["#{p}/merge_requests", { state: 'all', source_branch: 'feature/95185_old' }] =>
-        [mr(1029, 'feature/95185_old', 'closed', 'title' => 'Draft: *old* <b>')]
-    }
+  # Read and written again, the fields come out the same (a plain push
+  # changes nothing)
+  def test_round_trip
+    r = refs
+    assert_equal ['feature/95185_q6000_ux300', 'feature/95185_patch'], r.branches.map(&:name)
+    assert_equal [true, false], r.branches.map(&:exists)
+    assert_equal [[1213, 'opened', nil], [1033, 'merged', '19/11/2024']], r.merge_requests.map { |m| [m.iid, m.state, m.merged_on] }
+    assert_equal '[#95185] Q6000 <y> UX300', r.merge_requests.first.title
+    assert_equal BRANCHES, IssueRefs.branches_text(r)
+    assert_equal MRS, IssueRefs.merge_requests_text(r)
+    IssueRefs.apply_push(r, project: 'id3/4access', web_url: WEB, branch: 'feature/95185_q6000_ux300', deleted: false)
+    assert_equal BRANCHES, IssueRefs.branches_text(r)
   end
 
-  def test_collect
-    client = FakeClient.new(answers)
-    refs = IssueRefs.collect(client, 95185, [])
-    assert_equal %w[feature/95185_q6000_ux300 feature/95185_old feature/95185_new feature/95185_patch], refs[:branches].map(&:name)
-    assert_equal [false], refs[:branches].select { |b| b.name == 'feature/95185_patch' }.map(&:exists)
-    assert_equal [1213, 1033, 1029], refs[:merge_requests].map(&:iid)  # Not 1216: its branch is another issue's
-    # The project comes from the merge requests that name the issue
-    assert_includes client.requests.map(&:first), '/projects/id3%2F4access/repository/branches'
+  def test_new_branch_and_its_merge_request
+    r = IssueRefs.parse(nil, nil)
+    IssueRefs.apply_push(r, project: 'id3/4access', web_url: WEB, branch: 'feature/7_x', deleted: false)
+    assert_equal "* \"feature/7_x\":#{WEB}/-/tree/feature/7_x (id3/4access): %{color:#9a6700}sin fusionar%", IssueRefs.branches_text(r)
+    assert_nil IssueRefs.merge_requests_text(r)
+    IssueRefs.apply_merge_request(r, project: 'id3/4access', web_url: WEB, attributes: mr_event(5, 'feature/7_x', 'opened', 'draft' => true))
+    assert_includes IssueRefs.merge_requests_text(r), '%{color:#0969da}abierto, en borrador%: <notextile>MR 5</notextile> (@feature/7_x@ → @master@)'
+    assert_includes IssueRefs.branches_text(r), "\"id3/4access!5\":#{WEB}/-/merge_requests/5 (borrador)"
+    # Merged, and its branch deleted
+    IssueRefs.apply_merge_request(r, project: 'id3/4access', web_url: WEB, attributes: mr_event(5, 'feature/7_x', 'merged'))
+    IssueRefs.apply_push(r, project: 'id3/4access', web_url: WEB, branch: 'feature/7_x', deleted: true)
+    assert_equal "* @feature/7_x@ (id3/4access): %{color:#1a7f37}fusionada% por \"id3/4access!5\":#{WEB}/-/merge_requests/5, borrada",
+                 IssueRefs.branches_text(r)
+    assert_includes IssueRefs.merge_requests_text(r), '%{color:#1a7f37}fusionado% el 15/12/2026: '
+    # A later event of the merged merge request keeps its date
+    IssueRefs.apply_merge_request(r, project: 'id3/4access', web_url: WEB,
+                                  attributes: mr_event(5, 'feature/7_x', 'merged', 'updated_at' => '2027-01-02T00:00:00Z'))
+    assert_includes IssueRefs.merge_requests_text(r), 'el 15/12/2026'
   end
 
-  def test_branches_text
-    text = IssueRefs.branches_text(IssueRefs.collect(FakeClient.new(answers), 95185, []))
-    assert_equal [
-      "* \"feature/95185_old\":#{BASE}/id3/4access/-/tree/feature/95185_old (id3/4access): %{color:#9a6700}sin fusionar%, " \
-        "\"id3/4access!1029\":#{BASE}/id3/4access/-/merge_requests/1029 (cerrado)",
-      "* \"feature/95185_q6000_ux300\":#{BASE}/id3/4access/-/tree/feature/95185_q6000_ux300 (id3/4access): %{color:#9a6700}sin fusionar%, " \
-        "\"id3/4access!1213\":#{BASE}/id3/4access/-/merge_requests/1213 (abierto)",
-      "* \"feature/95185_new\":#{BASE}/id3/4access/-/tree/feature/95185_new (id3/4access): " \
-        '%{color:#59636e}sin commits fuera de la rama principal%',
-      "* @feature/95185_patch@ (id3/4access): %{color:#1a7f37}fusionada% por " \
-        "\"id3/4access!1033\":#{BASE}/id3/4access/-/merge_requests/1033, borrada"
-    ], text.split("\n")
+  def test_deleted_without_merging
+    r = IssueRefs.parse(nil, nil)
+    IssueRefs.apply_push(r, project: 'id3/agents', web_url: 'https://git.example.com/id3/agents', branch: 'feature/7_y', deleted: false)
+    IssueRefs.apply_merge_request(r, project: 'id3/agents', web_url: 'https://git.example.com/id3/agents',
+                                  attributes: mr_event(9, 'feature/7_y', 'closed', 'url' => 'https://git.example.com/id3/agents/-/merge_requests/9'))
+    IssueRefs.apply_push(r, project: 'id3/agents', web_url: 'https://git.example.com/id3/agents', branch: 'feature/7_y', deleted: true)
+    assert_equal '* @feature/7_y@ (id3/agents): %{color:#59636e}borrada sin fusionar%, ' \
+                 '"id3/agents!9":https://git.example.com/id3/agents/-/merge_requests/9 (cerrado)', IssueRefs.branches_text(r)
+    assert_includes IssueRefs.merge_requests_text(r), '%{color:#cf222e}cerrado sin fusionar%'
   end
 
-  def test_merge_requests_text
-    text = IssueRefs.merge_requests_text(IssueRefs.collect(FakeClient.new(answers), 95185, []))
-    lines = text.split("\n")
-    assert_equal "* \"id3/4access!1213\":#{BASE}/id3/4access/-/merge_requests/1213 %{color:#0969da}abierto%: " \
-                 '<notextile>MR 1213 [#95185]</notextile> (@feature/95185_q6000_ux300@ → @master@)', lines[0]
-    assert_includes lines[1], '%{color:#1a7f37}fusionado% el 19/11/2024: '
-    # Titles as they are: no Textile, no HTML
-    assert_includes lines[2], '%{color:#cf222e}cerrado sin fusionar%: <notextile>Draft: *old* &lt;b&gt;</notextile>'
+  # The first event of an issue whose branches came before the plugin: its
+  # merge request's branch is added, existing if it's open
+  def test_merge_request_of_an_unknown_branch
+    r = IssueRefs.parse(nil, nil)
+    IssueRefs.apply_merge_request(r, project: 'id3/4access', web_url: WEB, attributes: mr_event(6, 'feature/7_z', 'opened'))
+    assert_equal [['feature/7_z', true]], r.branches.map { |b| [b.name, b.exists] }
   end
 
-  def test_nothing
-    refs = IssueRefs.collect(FakeClient.new({}), 1, [])
-    assert_nil IssueRefs.branches_text(refs)
-    assert_nil IssueRefs.merge_requests_text(refs)
+  # Lines that aren't the plugin's (edited by hand) stay, after its own
+  def test_other_lines_kept
+    r = IssueRefs.parse("Nota a mano\n#{BRANCHES}", "#{MRS}\n* otra cosa")
+    assert_equal ['Nota a mano'], r.other_branches
+    assert_equal "#{BRANCHES}\nNota a mano", IssueRefs.branches_text(r)
+    assert_equal "#{MRS}\n* otra cosa", IssueRefs.merge_requests_text(r)
   end
 
-  def test_projects_in
-    text = "* \"feature/1_a\":#{BASE}/id3/4access/-/tree/feature/1_a (id3/4access)\n" \
-           "* \"grp/sub/proj!3\":#{BASE}/grp/sub/proj/-/merge_requests/3"
-    assert_equal %w[id3/4access grp/sub/proj], IssueRefs.projects_in(text, BASE)
-    assert_equal [], IssueRefs.projects_in(nil, BASE)
-  end
-
-  # Nothing in the text changes on a plain push: the same answers, the same text
-  def test_stable
-    a = IssueRefs.branches_text(IssueRefs.collect(FakeClient.new(answers), 95185, ['id3/4access']))
-    b = IssueRefs.branches_text(IssueRefs.collect(FakeClient.new(answers), 95185, []))
-    assert_equal a, b
+  def test_crlf_from_redmine
+    r = IssueRefs.parse(BRANCHES.gsub("\n", "\r\n"), MRS.gsub("\n", "\r\n"))
+    assert_equal BRANCHES, IssueRefs.branches_text(r)
+    assert_equal MRS, IssueRefs.merge_requests_text(r)
   end
 
 end

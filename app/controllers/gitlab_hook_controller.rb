@@ -379,18 +379,9 @@ class GitlabHookController < SysController
   end
 
   # Keeps the "Ramas" and "MRs" fields of the issues of the event's branch
-  # (feature/1234_...), from GitLab's API [#214463]. In a thread of its own:
-  # GitLab waits 10 s for the answer, and disables the webhooks that keep
-  # failing; a failure here is only logged
+  # (feature/1234_...), from the event, as the notes [#214463]
   def update_issue_refs(params)
-    event = params.respond_to?(:to_unsafe_h) ? params.to_unsafe_h : params.to_h
-    Thread.new(event.deep_dup) do |payload|
-      Rails.application.executor.wrap do
-        ActiveRecord::Base.connection_pool.with_connection do
-          IssueRefsUpdater.update_for_event(payload, logger)
-        end
-      end
-    end
+    IssueRefsUpdater.update_for_event(params, logger)
   end
 
   # Checks if a commit is already in the issue's associated revisions [#133466]

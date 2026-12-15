@@ -1,116 +1,24 @@
-require 'cgi'
-require 'json'
-require 'net/http'
-require 'uri'
-require_relative 'issue_id_extractor'
-
-# The GitLab branches and merge requests of a Redmine issue, and the text of
-# the issue's "Ramas" and "MRs" fields [#214463].
+# The "Ramas" and "MRs" fields of a Redmine issue [#214463]: its branches in
+# GitLab (those whose name carries its number, feature/1234_..., as
+# IssueIdExtractor tells it) and their merge requests, in Textile.
 #
-# The branches of an issue are the ones whose name carries its number
-# (feature/1234_..., IssueIdExtractor.branch_related_to_issue?), in any
-# project; its merge requests, those whose source branch is one of them,
-# merged and deleted ones included.
+# The fields are their own record: each push or merge request event of one of
+# the issue's branches reads them, applies what the event says (a branch
+# pushed or deleted, a merge request opened, changed, merged or closed) and
+# writes them again, as the plugin's notes did, from the event alone. A line
+# that isn't one of theirs (edited by hand) is kept as it is.
 #
-# Plain Ruby (no Rails): GitlabHookController uses it on every push and merge
-# request event, and script/issue_refs.rb from the command line.
+# Plain Ruby (no Rails): IssueRefsUpdater uses it from the webhook, and
+# script/issue_refs.rb to write them for issues that had branches before.
 module IssueRefs
 
-  # GitLab's REST API (v4), read only
-  class Client
-    attr_reader :base_url
-
-    # @param base_url [String] GitLab's URL, e.g. "https://git.imasdetres.com"
-    # @param token [String] a token with read_api
-    def initialize(base_url, token, timeout: 5)
-      @base_url = base_url.sub(%r{/+\z}, '')
-      @token = token
-      @timeout = timeout
-    end
-
-    # GET an API path; a list is followed through all its pages (at most
-    # params[:max_pages] of 100, 10 by default)
-    def get(path, params = {})
-      params = params.dup
-      max_pages = params.delete(:max_pages) || 10
-      result = nil
-      page = 1
-      loop do
-        uri = URI("#{@base_url}/api/v4#{path}")
-        query = params.merge(per_page: 100, page: page)
-        uri.query = URI.encode_www_form(query)
-        request = Net::HTTP::Get.new(uri)
-        request['PRIVATE-TOKEN'] = @token
-        response = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == 'https',
-                                   open_timeout: @timeout, read_timeout: @timeout) { |http| http.request(request) }
-        raise "GitLab #{path}: HTTP #{response.code}" unless response.is_a?(Net::HTTPSuccess)
-        body = JSON.parse(response.body)
-        return body unless body.is_a?(Array)
-        result = (result || []) + body
-        next_page = response['X-Next-Page'].to_s
-        break if next_page.empty? || page >= max_pages
-        page = next_page.to_i
-      end
-      result
-    end
-  end
-
-  Branch = Struct.new(:project, :name, :url, :exists, :merged, keyword_init: true)
+  Branch = Struct.new(:project, :name, :url, :exists, keyword_init: true)
   MergeRequest = Struct.new(:project, :iid, :title, :state, :draft, :source_branch, :target_branch, :url,
-                            :merged_at, keyword_init: true)
+                            :merged_on, keyword_init: true)
 
-  # The GitLab projects the fields name (the ones whose branches and merge
-  # requests to look at again), e.g. ["id3/4access"]
-  def self.projects_in(text, base_url)
-    return [] if text.to_s.empty?
-    text.scan(%r{#{Regexp.escape(base_url.sub(%r{/+\z}, ''))}/([^"\s)]+?)/-/(?:tree|merge_requests)/}).flatten.uniq
-  end
-
-  # The branches and merge requests of an issue: those of the projects given,
-  # plus the projects of the merge requests that name the issue anywhere.
-  # @return [Hash] {branches: [Branch], merge_requests: [MergeRequest]}
-  def self.collect(client, issue_id, projects)
-    issue_id = issue_id.to_i
-    related = ->(branch) { IssueIdExtractor.branch_related_to_issue?(branch.to_s, issue_id) }
-    projects = projects.dup
-    # The merge requests that name the issue, in any project
-    client.get('/merge_requests', scope: 'all', state: 'all', search: issue_id.to_s, in: 'title,description').each do |mr|
-      projects << project_of(mr) if related.call(mr['source_branch'])
-    end
-    branches, merge_requests = [], []
-    projects.compact.uniq.each do |project|
-      path = "/projects/#{CGI.escape(project)}"
-      found = client.get("#{path}/repository/branches", search: issue_id.to_s).select { |b| related.call(b['name']) }
-      mrs = client.get("#{path}/merge_requests", state: 'all', search: issue_id.to_s, in: 'title,description')
-      found.each do |b|
-        mrs += client.get("#{path}/merge_requests", state: 'all', source_branch: b['name'])
-      end
-      mrs = mrs.select { |mr| related.call(mr['source_branch']) }.uniq { |mr| mr['iid'] }
-      mrs.each do |mr|
-        merge_requests << MergeRequest.new(project: project, iid: mr['iid'], title: mr['title'].to_s, state: mr['state'],
-                                           draft: mr['draft'] || mr['work_in_progress'] || false,
-                                           source_branch: mr['source_branch'], target_branch: mr['target_branch'],
-                                           url: mr['web_url'], merged_at: mr['merged_at'])
-      end
-      found.each do |b|
-        branches << Branch.new(project: project, name: b['name'], url: b['web_url'], exists: true, merged: b['merged'])
-      end
-      # A deleted branch is still known through its merge requests
-      mrs.map { |mr| mr['source_branch'] }.uniq.each do |name|
-        next if found.any? { |b| b['name'] == name }
-        branches << Branch.new(project: project, name: name, url: nil, exists: false, merged: false)
-      end
-    end
-    { branches: branches, merge_requests: merge_requests }
-  end
-
-  # "id3/4access" from a merge request (its reference "id3/4access!12", or
-  # else its URL)
-  def self.project_of(mr)
-    full = mr.dig('references', 'full').to_s
-    return full.sub(/!\d+\z/, '') if full.include?('!')
-    mr['web_url'].to_s[%r{\Ahttps?://[^/]+/(.+?)/-/merge_requests/}, 1]
-  end
+  # What the fields say: {branches: [Branch], merge_requests: [MergeRequest],
+  # other: [lines of the fields that aren't theirs]}
+  Refs = Struct.new(:branches, :merge_requests, :other_branches, :other_merge_requests, keyword_init: true)
 
   GREEN = '#1a7f37'.freeze
   AMBER = '#9a6700'.freeze
@@ -118,12 +26,97 @@ module IssueRefs
   RED = '#cf222e'.freeze
   GRAY = '#59636e'.freeze
 
-  # The text of the "Ramas" field, in Textile (nil without branches). Nothing
-  # in it changes on a plain push: the field (and the issue's history) only
-  # changes when a branch appears, is merged or is deleted
+  MR_STATES = { 'abierto' => ['opened', false], 'abierto, en borrador' => ['opened', true], 'fusionado' => ['merged', false],
+                'cerrado sin fusionar' => ['closed', false], 'bloqueado' => ['locked', false] }.freeze
+
+  BRANCH_LINE = /\A\* (?:"(?<name>[^"]+)":(?<url>\S+)|@(?<dname>[^@]+)@) \((?<project>[^)\s]+)\):/
+  MR_LINE = %r{\A\* "(?<project>[^"!\s]+)!(?<iid>\d+)":(?<url>\S+) %\{color:\#\h+\}(?<state>[^%]+)%(?: el (?<date>\d\d/\d\d/\d{4}))?: <notextile>(?<title>.*)</notextile> \(@(?<source>[^@]+)@ → @(?<target>[^@]+)@\)\z}
+
+  def self.empty
+    Refs.new(branches: [], merge_requests: [], other_branches: [], other_merge_requests: [])
+  end
+
+  # The fields' texts, back as data
+  def self.parse(branches_text, merge_requests_text)
+    refs = empty
+    lines(branches_text).each do |line|
+      m = BRANCH_LINE.match(line)
+      if m
+        refs.branches << Branch.new(project: m[:project], name: m[:name] || m[:dname], url: m[:url], exists: !m[:name].nil?)
+      else
+        refs.other_branches << line
+      end
+    end
+    lines(merge_requests_text).each do |line|
+      m = MR_LINE.match(line)
+      state, draft = m && MR_STATES[m[:state]]
+      if state
+        refs.merge_requests << MergeRequest.new(project: m[:project], iid: m[:iid].to_i, url: m[:url], state: state, draft: draft,
+                                                merged_on: m[:date], title: m[:title].gsub('&lt;', '<').gsub('&gt;', '>'),
+                                                source_branch: m[:source], target_branch: m[:target])
+      else
+        refs.other_merge_requests << line
+      end
+    end
+    refs
+  end
+
+  def self.lines(text)
+    text.to_s.gsub("\r\n", "\n").split("\n").map(&:rstrip).reject(&:empty?)
+  end
+
+  # A push to a branch of the issue: it exists, or it was deleted
+  # @param web_url [String] the project's, e.g. https://git.imasdetres.com/id3/4access
+  def self.apply_push(refs, project:, web_url:, branch:, deleted:)
+    b = refs.branches.find { |x| x.project == project && x.name == branch }
+    unless b
+      b = Branch.new(project: project, name: branch)
+      refs.branches << b
+    end
+    b.exists = !deleted
+    b.url = "#{web_url}/-/tree/#{branch}" unless deleted
+    refs
+  end
+
+  # A merge request event of a branch of the issue
+  # @param attributes [Hash] the payload's object_attributes
+  def self.apply_merge_request(refs, project:, web_url:, attributes:)
+    iid = attributes['iid'].to_i
+    mr = refs.merge_requests.find { |x| x.project == project && x.iid == iid }
+    unless mr
+      mr = MergeRequest.new(project: project, iid: iid)
+      refs.merge_requests << mr
+    end
+    mr.title = attributes['title'].to_s
+    mr.state = attributes['state'].to_s
+    mr.draft = attributes['draft'] || attributes['work_in_progress'] || false
+    mr.source_branch = attributes['source_branch'].to_s
+    mr.target_branch = attributes['target_branch'].to_s
+    mr.url = attributes['url'] || "#{web_url}/-/merge_requests/#{iid}"
+    if mr.state == 'merged'
+      mr.merged_on ||= date(attributes['merged_at'] || attributes['updated_at'])
+    else
+      mr.merged_on = nil
+    end
+    # Its branch, known from now on (a merge request is opened on a branch
+    # that exists; the deletion of a merged one comes as a push)
+    unless refs.branches.any? { |b| b.project == project && b.name == mr.source_branch }
+      refs.branches << Branch.new(project: project, name: mr.source_branch, url: "#{web_url}/-/tree/#{mr.source_branch}",
+                                  exists: %w[opened locked].include?(mr.state))
+    end
+    refs
+  end
+
+  # "19/11/2024" from GitLab's "2024-11-19T14:13:20Z" or "2024-11-19 14:13:20 UTC"
+  def self.date(time)
+    m = /\A(\d{4})-(\d\d)-(\d\d)/.match(time.to_s)
+    m && "#{m[3]}/#{m[2]}/#{m[1]}"
+  end
+
+  # The text of the "Ramas" field, in Textile (nil when empty)
   def self.branches_text(refs)
-    mrs = refs[:merge_requests]
-    lines = refs[:branches].sort_by { |b| [branch_rank(b, mrs), b.project, b.name] }.map do |b|
+    mrs = refs.merge_requests
+    lines = refs.branches.sort_by { |b| [branch_rank(b, mrs), b.project, b.name] }.map do |b|
       own = mrs.select { |mr| mr.project == b.project && mr.source_branch == b.name }.sort_by(&:iid)
       merged_by = own.select { |mr| mr.state == 'merged' }
       name = b.exists ? "\"#{b.name}\":#{b.url}" : "@#{b.name}@"
@@ -131,10 +124,6 @@ module IssueRefs
                 "#{color('fusionada', GREEN)} por #{mr_links(merged_by)}#{b.exists ? '' : ', borrada'}"
               elsif !b.exists
                 color('borrada sin fusionar', GRAY)
-              elsif b.merged
-                # GitLab says "merged" of a branch whose commits are all in the
-                # default branch: a new one with nothing pushed yet, too
-                color('sin commits fuera de la rama principal', GRAY)
               else
                 color('sin fusionar', AMBER)
               end
@@ -142,28 +131,30 @@ module IssueRefs
       state += ', ' + others.map { |mr| "#{mr_links([mr])} (#{mr_state_word(mr)})" }.join(', ') unless others.empty?
       "* #{name} (#{b.project}): #{state}"
     end
-    lines.empty? ? nil : lines.join("\n")
+    text(lines + refs.other_branches)
   end
 
-  # The text of the "MRs" field, in Textile (nil without merge requests)
+  # The text of the "MRs" field, in Textile (nil when empty)
   def self.merge_requests_text(refs)
-    lines = refs[:merge_requests].sort_by { |mr| [mr_rank(mr), mr.project, -mr.iid] }.map do |mr|
+    lines = refs.merge_requests.sort_by { |mr| [mr_rank(mr), mr.project, -mr.iid] }.map do |mr|
       state = case mr.state
-              when 'merged'
-                date = mr.merged_at.to_s[0, 10].split('-').reverse.join('/')
-                color('fusionado', GREEN) + (date.empty? ? '' : " el #{date}")
+              when 'merged' then color('fusionado', GREEN) + (mr.merged_on ? " el #{mr.merged_on}" : '')
               when 'closed' then color('cerrado sin fusionar', RED)
               when 'locked' then color('bloqueado', GRAY)
               else color(mr.draft ? 'abierto, en borrador' : 'abierto', BLUE)
               end
       "* #{mr_links([mr])} #{state}: #{notextile(mr.title)} (@#{mr.source_branch}@ → @#{mr.target_branch}@)"
     end
+    text(lines + refs.other_merge_requests)
+  end
+
+  def self.text(lines)
     lines.empty? ? nil : lines.join("\n")
   end
 
   def self.branch_rank(branch, mrs)
-    return 2 if mrs.any? { |mr| mr.project == branch.project && mr.source_branch == branch.name && mr.state == 'merged' }
-    branch.exists && !branch.merged ? 0 : (branch.exists ? 1 : 3)
+    return 1 if mrs.any? { |mr| mr.project == branch.project && mr.source_branch == branch.name && mr.state == 'merged' }
+    branch.exists ? 0 : 2
   end
 
   def self.mr_rank(mr)

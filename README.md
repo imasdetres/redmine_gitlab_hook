@@ -67,7 +67,9 @@ On every push and merge request event of a branch of an issue (a branch whose
 name carries its number: `feature/1234_…`, `fix/1234-…`), the plugin updates the
 issue's field "Ramas": a table of its branches in GitLab, merged or not,
 deleted ones too, with their merge requests (project, branch, merge request:
-its link, without the title, and state) [#214463]. As the notes, from the event alone, without GitLab's API:
+its link, without the title, and state) [#214463], in chronological order: the
+branches as they appeared (a new one goes at the end), the merge requests of
+each by number. As the notes, from the event alone, without GitLab's API:
 
 * The field is its own record: each event reads it, applies what it says (a
   branch pushed or deleted, a merge request opened, changed, merged or closed)

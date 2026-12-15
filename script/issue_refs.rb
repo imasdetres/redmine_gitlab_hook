@@ -7,10 +7,13 @@
 #   GITLAB_TOKEN=<read_api token> ruby script/issue_refs.rb 95185 [--project id3/4access ...] [--json]
 #
 # Without --project it looks for the issue's branches in every project (one
-# request each). GITLAB_URL defaults to https://git.imasdetres.com.
+# request each). GITLAB_URL defaults to https://git.imasdetres.com. The
+# branches in the order they appeared (their first merge request, or their
+# first commit that isn't in the default branch).
 require 'cgi'
 require 'json'
 require 'net/http'
+require 'time'
 require 'uri'
 require_relative '../lib/issue_id_extractor'
 require_relative '../lib/issue_refs'
@@ -66,6 +69,10 @@ if projects.empty?
 end
 
 refs = IssueRefs.empty
+# When each branch appeared: its first merge request, or its first commit
+# that isn't in the default branch, whichever came first
+since = {}
+first = ->(key, time) { since[key] = [since[key], time && Time.parse(time)].compact.min }
 projects.uniq.each do |project|
   path = "/projects/#{CGI.escape(project)}"
   web_url = "#{base}/#{project}"
@@ -74,11 +81,19 @@ projects.uniq.each do |project|
   branches.each { |b| mrs += gitlab_get(base, token, "#{path}/merge_requests", state: 'all', source_branch: b['name']) }
   mrs.select { |mr| related.call(mr['source_branch']) }.uniq { |mr| mr['iid'] }.each do |mr|
     IssueRefs.apply_merge_request(refs, project: project, web_url: web_url, attributes: mr.merge('url' => mr['web_url']))
+    first.call([project, mr['source_branch']], mr['created_at'])
   end
   # The branches that exist; the others only through their merge requests
   refs.branches.select { |b| b.project == project }.each { |b| b.exists = false }
-  branches.each { |b| IssueRefs.apply_push(refs, project: project, web_url: web_url, branch: b['name'], deleted: false) }
+  default_branch = branches.empty? ? nil : gitlab_get(base, token, path)['default_branch']
+  branches.each do |b|
+    IssueRefs.apply_push(refs, project: project, web_url: web_url, branch: b['name'], deleted: false)
+    ahead = gitlab_get(base, token, "#{path}/repository/compare", from: default_branch, to: b['name'])['commits']
+    first.call([project, b['name']], ahead.map { |c| c['created_at'] }.min || b.dig('commit', 'created_at'))
+  end
 end
+# Oldest first, as the plugin keeps them: a new branch goes at the end
+refs.branches = refs.branches.each_with_index.sort_by { |b, i| [since[[b.project, b.name]] || Time.now, i] }.map(&:first)
 
 text = IssueRefs.text(refs)
 puts json ? JSON.pretty_generate('Ramas' => text) : text

@@ -3,7 +3,8 @@
 # tells it) and their merge requests, as a Textile table: project, branch,
 # merge request and state. One row per merge request of a branch, or one for
 # a branch without them. The merge request's link and number are enough: no
-# title.
+# title. In chronological order: the branches as they appeared (a new one goes
+# at the end), and the merge requests of each as they were opened.
 #
 # The field is its own record: each push or merge request event of one of the
 # issue's branches reads it, applies what the event says (a branch pushed or
@@ -110,10 +111,11 @@ module IssueRefs
 
   # The text of the field, in Textile (nil when empty). Nothing in it changes
   # on a plain push: the field (and the issue's history) only changes when a
-  # branch appears or is deleted, or a merge request changes
+  # branch appears or is deleted, or a merge request changes. The branches in
+  # their order (the one they appeared in), their merge requests by number
   def self.text(refs)
-    rows = refs.branches.sort_by { |b| [branch_rank(b, refs.merge_requests), b.project, b.name] }.flat_map do |b|
-      own = refs.merge_requests.select { |mr| mr.project == b.project && mr.source_branch == b.name }.sort_by { |mr| -mr.iid }
+    rows = refs.branches.flat_map do |b|
+      own = refs.merge_requests.select { |mr| mr.project == b.project && mr.source_branch == b.name }.sort_by(&:iid)
       own.empty? ? [row(b, nil)] : own.map { |mr| row(b, mr) }
     end
     lines = rows.empty? ? [] : [HEADER] + rows
@@ -134,12 +136,6 @@ module IssueRefs
             end
     state = [state, branch.exists ? nil : color('rama borrada', GRAY)].compact.join(', ')
     "| #{branch.project} | #{name} | #{mr_cell} | #{state} |"
-  end
-
-  # Branches being worked on first, then the merged ones, then the deleted
-  def self.branch_rank(branch, mrs)
-    return 1 if mrs.any? { |mr| mr.project == branch.project && mr.source_branch == branch.name && mr.state == 'merged' }
-    branch.exists ? 0 : 2
   end
 
   def self.color(text, hex)

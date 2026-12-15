@@ -7,13 +7,14 @@ class IssueRefsTest < Minitest::Test
 
   WEB = 'https://git.example.com/id3/4access'.freeze
 
-  # What #95185 had when the plugin started (written from GitLab's API)
+  # Like what #95185 had when the plugin started (written from GitLab's API),
+  # oldest first
   TEXT = <<~TEXT.chomp
     |_. Proyecto |_. Rama |_. MR |_. Estado |
-    | id3/4access | "feature/95185_q6000_ux300":#{WEB}/-/tree/feature/95185_q6000_ux300 | "!1213":#{WEB}/-/merge_requests/1213 | %{color:#0969da}MR abierto% |
-    | id3/4access | "feature/95185_x":#{WEB}/-/tree/feature/95185_x |  | %{color:#9a6700}sin MR% |
-    | id3/4access | @feature/95185_patch@ | "!1033":#{WEB}/-/merge_requests/1033 | %{color:#1a7f37}fusionada el 19/11/2024%, %{color:#59636e}rama borrada% |
     | id3/4access | @feature/95185_patch@ | "!1029":#{WEB}/-/merge_requests/1029 | %{color:#cf222e}MR cerrado sin fusionar%, %{color:#59636e}rama borrada% |
+    | id3/4access | @feature/95185_patch@ | "!1033":#{WEB}/-/merge_requests/1033 | %{color:#1a7f37}fusionada el 19/11/2024%, %{color:#59636e}rama borrada% |
+    | id3/4access | "feature/95185_x":#{WEB}/-/tree/feature/95185_x |  | %{color:#9a6700}sin MR% |
+    | id3/4access | "feature/95185_q6000_ux300":#{WEB}/-/tree/feature/95185_q6000_ux300 | "!1213":#{WEB}/-/merge_requests/1213 | %{color:#0969da}MR abierto% |
   TEXT
 
   def mr_event(iid, branch, state, extra = {})
@@ -25,9 +26,9 @@ class IssueRefsTest < Minitest::Test
   # changes nothing)
   def test_round_trip
     r = IssueRefs.parse(TEXT)
-    assert_equal [['feature/95185_q6000_ux300', true], ['feature/95185_x', true], ['feature/95185_patch', false]],
+    assert_equal [['feature/95185_patch', false], ['feature/95185_x', true], ['feature/95185_q6000_ux300', true]],
                  r.branches.map { |b| [b.name, b.exists] }
-    assert_equal [[1213, 'opened', nil], [1033, 'merged', '19/11/2024'], [1029, 'closed', nil]],
+    assert_equal [[1029, 'closed', nil], [1033, 'merged', '19/11/2024'], [1213, 'opened', nil]],
                  r.merge_requests.map { |m| [m.iid, m.state, m.merged_on] }
     assert_equal TEXT, IssueRefs.text(r)
     IssueRefs.apply_push(r, project: 'id3/4access', web_url: WEB, branch: 'feature/95185_q6000_ux300', deleted: false)
@@ -51,6 +52,18 @@ class IssueRefsTest < Minitest::Test
                                   attributes: mr_event(5, 'feature/7_x', 'merged', 'updated_at' => '2027-01-02T00:00:00Z'))
     assert_includes IssueRefs.text(r), 'fusionada el 15/12/2026'
     # And it survives being read back
+    assert_equal IssueRefs.text(r), IssueRefs.text(IssueRefs.parse(IssueRefs.text(r)))
+  end
+
+  # In chronological order: a new branch goes at the end, whatever its name or
+  # state, and a branch's merge requests as they were opened
+  def test_chronological
+    r = IssueRefs.parse(TEXT)
+    IssueRefs.apply_push(r, project: 'id3/4access', web_url: WEB, branch: 'feature/95185_a', deleted: false)
+    IssueRefs.apply_merge_request(r, project: 'id3/4access', web_url: WEB, attributes: mr_event(1300, 'feature/95185_x', 'merged'))
+    IssueRefs.apply_merge_request(r, project: 'id3/4access', web_url: WEB, attributes: mr_event(1301, 'feature/95185_b', 'opened'))
+    names = IssueRefs.text(r).split("\n").drop(1).map { |l| l.split(' | ')[1][/feature\/\w+/] }
+    assert_equal %w[feature/95185_patch feature/95185_patch feature/95185_x feature/95185_q6000_ux300 feature/95185_a feature/95185_b], names
     assert_equal IssueRefs.text(r), IssueRefs.text(IssueRefs.parse(IssueRefs.text(r)))
   end
 

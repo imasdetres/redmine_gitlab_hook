@@ -50,6 +50,10 @@ class GitlabHookController < SysController
 
           render(:plain => 'OK', :status => :ok)
         else
+          # The "Ramas" field only needs the repository for the commits of a
+          # push: a merge request merged while the fetch failed stayed "MR
+          # abierto" (id3/dist-misc!78 in #198879) [#214463]
+          update_issue_refs(request.params, nil)
           render(:plain => "Git command failed on repository: #{repository.identifier}!", :status => :not_acceptable)
         end
       end
@@ -98,6 +102,17 @@ class GitlabHookController < SysController
     logfile.unlink
   end
 
+  # Executes a git fetch, and once more if it fails: the events of a merge
+  # (the merge request, the push to the target branch, the deletion of the
+  # source branch) arrive at once, and one fetch fails with "cannot lock ref"
+  # while another one updates the same refs (7 times on 15-16/12/2026)
+  # [#214463]
+  def exec_retrying(command)
+    return true if exec(command)
+    sleep(2)
+    exec(command)
+  end
+
   # Executes shell command. Returns the first line of its output, stripped
   # (nil if the command failed or printed nothing)
   def exec2(command)
@@ -139,7 +154,7 @@ class GitlabHookController < SysController
 
     if Setting.plugin_redmine_gitlab_hook['all_branches'] == 'yes'
       command = git_command(prefix, "fetch --all#{prune}", repository)
-      exec(command)
+      exec_retrying(command)
     else
       command = git_command(prefix, "fetch#{prune} origin", repository)
       if exec(command)
@@ -381,9 +396,11 @@ class GitlabHookController < SysController
   # Keeps the "Ramas" field of the issues of the event's branch
   # (feature/1234_..., and those of the commits a push brings to it), from
   # the event and the repository just fetched, as the notes [#214463]
+  # @param repository [Repository::Git, nil] nil when its fetch failed: no
+  #   issue from the commits then
   def update_issue_refs(params, repository)
     prefix = Setting.plugin_redmine_gitlab_hook['git_command_prefix'].to_s
-    git = BranchIssues.command(prefix, GIT_BIN, repository.url)
+    git = repository && BranchIssues.command(prefix, GIT_BIN, repository.url)
     IssueRefsUpdater.update_for_event(params, logger, git: git)
   end
 

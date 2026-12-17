@@ -10,11 +10,17 @@
 # request each). GITLAB_URL defaults to https://git.imasdetres.com. The
 # branches in the order they appeared (their first merge request, or their
 # first commit that isn't in the default branch).
+#
+# Also the branches shared with other issues (not named after it) whose open
+# merge request has commits of the issue, as the plugin takes them from the
+# pushes (BranchIssues): in the projects where it found the issue, or those
+# of --project (one request per open merge request).
 require 'cgi'
 require 'json'
 require 'net/http'
 require 'time'
 require 'uri'
+require_relative '../lib/branch_issues'
 require_relative '../lib/issue_id_extractor'
 require_relative '../lib/issue_refs'
 
@@ -90,6 +96,17 @@ projects.uniq.each do |project|
     IssueRefs.apply_push(refs, project: project, web_url: web_url, branch: b['name'], deleted: false)
     ahead = gitlab_get(base, token, "#{path}/repository/compare", from: default_branch, to: b['name'])['commits']
     first.call([project, b['name']], ahead.map { |c| c['created_at'] }.min || b.dig('commit', 'created_at'))
+  end
+  # The branches shared with other issues: since its first commit there
+  gitlab_get(base, token, "#{path}/merge_requests", state: 'opened').each do |mr|
+    next if related.call(mr['source_branch']) || BranchIssues.main_branch?(mr['source_branch'])
+    next unless mr['source_project_id'] == mr['project_id']
+    commits = gitlab_get(base, token, "#{path}/merge_requests/#{mr['iid']}/commits")
+    next if commits.size > BranchIssues::MAX_COMMITS
+    own = commits.select { |c| BranchIssues.from_message(c['message']).include?(issue) }
+    next if own.empty?
+    IssueRefs.apply_merge_request(refs, project: project, web_url: web_url, attributes: mr.merge('url' => mr['web_url']))
+    first.call([project, mr['source_branch']], own.map { |c| c['created_at'] }.min)
   end
 end
 # Oldest first, as the plugin keeps them: a new branch goes at the end

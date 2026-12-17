@@ -63,13 +63,28 @@ That's it. GitLab will now send a HTTP POST to the Redmine GitLab Hook plugin wh
 
 ## The issue's "Ramas" field (i+D3)
 
-On every push and merge request event of a branch of an issue (a branch whose
-name carries its number: `feature/1234_…`, `fix/1234-…`), the plugin updates the
-issue's field "Ramas": a table of its branches in GitLab, merged or not,
-deleted ones too, with their merge requests (project, branch, merge request:
-its link, without the title, and state) [#214463], in chronological order: the
-branches as they appeared (a new one goes at the end), the merge requests of
-each by number. As the notes, from the event alone, without GitLab's API:
+On every push and merge request event of a branch of an issue, the plugin
+updates the issue's field "Ramas": a table of its branches in GitLab, merged or
+not, deleted ones too, with their merge requests (project, branch, merge
+request: its link, without the title, and state) [#214463], in chronological
+order: the branches as they appeared (a new one goes at the end), the merge
+requests of each by number. The branches of an issue:
+
+* those whose name carries its number: `feature/1234_…`, `fix/1234-…`;
+* those where a push brings commits of the issue, with its number in the
+  subject (`[#1234]`) or in the `issues` of an entry of the commit's
+  `Changelog:` block (4access' `util/changelog/README.md`): a branch shared by
+  several issues (`feature/95185_q6000_ux300` carried about 20). Read from the
+  plugin's copy of the repository, fetched before. Only the push's commits
+  that aren't in a main branch (`master`, `main`, `develop`, the project's
+  default one): a rebase on master doesn't bring master's issues. A new branch
+  only counts the commits no other branch has (a copy, or the branch of one
+  issue made from a shared one, doesn't take the issues of that one), and a
+  push of more than 300 commits none;
+* once there, every later event of the branch: its merge requests, its
+  deletion.
+
+As the notes, from the event alone and the repository, without GitLab's API:
 
 * The field is its own record: each event reads it, applies what it says (a
   branch pushed or deleted, a merge request opened, changed, merged or closed)
@@ -83,7 +98,8 @@ each by number. As the notes, from the event alone, without GitLab's API:
 
 For an issue whose branches and merge requests came before the plugin kept
 them, `script/issue_refs.rb` prints the field from GitLab's API, to write it
-once by hand:
+once by hand (the shared branches, those with an open merge request, in the
+projects where it finds the issue or those of `--project`):
 
 ```sh
 GITLAB_TOKEN=<read_api token> ruby script/issue_refs.rb 95185 [--project id3/4access] [--json]

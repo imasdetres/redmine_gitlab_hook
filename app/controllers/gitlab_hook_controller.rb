@@ -46,7 +46,7 @@ class GitlabHookController < SysController
           # for #N in commit messages [#133466]
           associate_noted_commits(repository, noted_commits) if noted_commits&.any?
 
-          update_issue_refs(request.params)
+          update_issue_refs(request.params, repository)
 
           render(:plain => 'OK', :status => :ok)
         else
@@ -379,9 +379,12 @@ class GitlabHookController < SysController
   end
 
   # Keeps the "Ramas" field of the issues of the event's branch
-  # (feature/1234_...), from the event, as the notes [#214463]
-  def update_issue_refs(params)
-    IssueRefsUpdater.update_for_event(params, logger)
+  # (feature/1234_..., and those of the commits a push brings to it), from
+  # the event and the repository just fetched, as the notes [#214463]
+  def update_issue_refs(params, repository)
+    prefix = Setting.plugin_redmine_gitlab_hook['git_command_prefix'].to_s
+    git = BranchIssues.command(prefix, GIT_BIN, repository.url)
+    IssueRefsUpdater.update_for_event(params, logger, git: git)
   end
 
   # Checks if a commit is already in the issue's associated revisions [#133466]
